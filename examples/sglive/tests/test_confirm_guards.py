@@ -703,6 +703,60 @@ def test_reload_asks_before_losing_an_embedded_draft(sandbox: str) -> None:
     )
 
 
+DRAFT = (
+    "<textarea></textarea><script>onbeforeunload = event => {"
+    "if (document.querySelector('textarea').value) event.preventDefault()"
+    "}</script>"
+)
+
+
+@pytest.mark.parametrize("sandbox", [None, "", "sandbox=allow-scripts"])
+def test_goto_asks_before_losing_a_draft(sandbox: str | None) -> None:
+    """A goto discarded a draft on a page that asked before unloading, where F5 was asked about."""
+
+    def editor(page: Page):
+        if sandbox is None:
+            return page.locator("textarea")
+        else:
+            return page.frame_locator("iframe").locator("textarea")
+
+    async def check(page: Page) -> None:
+        asked = []
+
+        async def answer(action: dict) -> bool:
+            asked.append(action)
+            return len(asked) > 1
+
+        runner = Executor("", "", Tabs([page]), no_events, answer)
+        runner.may_act.set()
+        action = {"action": "goto", "url": "data:text/html,<title>next</title>"}
+        assert await runner.allowed(action, None)
+        assert not asked
+        await editor(page).fill("draft")
+        assert not await runner.allowed(action, None)
+        assert asked == [action]
+        assert await editor(page).input_value() == "draft"
+        assert await runner.allowed(action, None)
+        await runner.execute(action)
+        assert await page.title() == "next"
+
+    run_on_page(DRAFT if sandbox is None else frame(DRAFT, sandbox), check)
+
+
+def test_goto_leaves_a_page_that_cannot_be_read_without_asking() -> None:
+    """A goto is the way out of a page that hangs, so no question may stand in front of it."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.locator("textarea").fill("draft")
+        await page.evaluate("setTimeout(() => { for (;;); })")
+        action = {"action": "goto", "url": "about:blank"}
+        assert await asyncio.wait_for(runner.allowed(action, None), timeout=5)
+
+    run_on_page(DRAFT, check)
+
+
 @pytest.mark.parametrize(
     "dropdown,greyed",
     [

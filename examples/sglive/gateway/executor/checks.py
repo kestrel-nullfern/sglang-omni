@@ -188,6 +188,19 @@ class PageChecks:
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
 
+    async def goto_loses(self) -> bool:
+        """Whether the page asks before it is left: the browser would ask before opening another address, and Playwright does not."""
+
+        async def asks(frame) -> bool:
+            try:
+                async with asyncio.timeout(1):
+                    return bool(await frame.evaluate(LEAVE_ASKS))
+            except (PlaywrightError, TimeoutError):
+                # A goto is the way out of a page that hangs or has crashed, so a frame that cannot be read does not ask.
+                return False
+
+        return any(await asyncio.gather(*(asks(frame) for frame in self.page.frames)))
+
     async def is_mark_needless(self, action: dict) -> bool:
         # Note (Jiaxin Deng): 27B marked every click on the way to five requested approvals, such as opening each one.
         name = " ".join(str(action.get("element") or "").split())
@@ -219,6 +232,9 @@ class PageChecks:
             key_risky = await self.deletes_an_item(focus)
         elif key and not key_risky:
             key_risky = await self.leaving_loses(key)
+        elif action["action"] == "goto" and not DESKTOP:
+            # A goto dropped a typed draft with no question, on a page where F5 was asked about.
+            key_risky = await self.goto_loses()
         # The model's mark can only add a question; without it every check below still counts.
         named = bool(
             (action.get("ask") and not await self.is_mark_needless(action))
